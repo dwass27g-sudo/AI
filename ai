@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Psi-LLM Pro (Stabilized)</title>
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap');
+    body { margin:0; padding:0; height:100vh; display:flex; flex-direction:column; font-family:'JetBrains Mono', monospace; background: #1a1a1a; color: #e0e0e0; }
+    #chatbox { flex:1; margin:15px; padding:20px; background: #252525; border-radius:15px; border:1px solid #444; overflow-y:auto; display: flex; flex-direction: column; }
+    .message { margin:8px 0; padding:12px; border-radius:10px; max-width:85%; line-height: 1.5; }
+    .user { align-self:flex-end; background: #3d3d3d; color:#fff; border: 1px solid #555; }
+    .bot { align-self:flex-start; background: #2d2d2d; color:#00ff9d; border: 1px solid #333; }
+    #status-bar { margin: 0 20px; font-size: 11px; color: #888; display: flex; justify-content: space-between; }
+    #userInput { width:calc(100% - 40px); margin:10px 20px 20px; padding:15px; border-radius:10px; border:1px solid #444; outline:none; font-size:16px; background: #252525; color: white; transition: 0.3s; }
+    #userInput:disabled { opacity: 0.5; cursor: not-allowed; }
+    .progress-fill { height: 4px; background: #00ff9d; width: 0%; transition: width 0.2s linear; margin: 5px 20px; border-radius: 2px; }
+</style>
+</head>
+<body>
+
+<div id="chatbox"><div class="message bot">System: Booting Stabilized AI in Background Thread...</div></div>
+<div id="progress-container"><div id="progress-bar" class="progress-fill"></div></div>
+<div id="status-bar"><span id="model-status">Status: Preparing Worker...</span><span id="load-info">0MB / 0MB</span></div>
+<input type="text" id="userInput" placeholder="Initializing engine..." disabled />
+
+<script type="module">
+    const chatbox = document.getElementById('chatbox');
+    const input = document.getElementById('userInput');
+    const status = document.getElementById('model-status');
+    const loadInfo = document.getElementById('load-info');
+    const progressBar = document.getElementById('progress-bar');
+
+    function addMessage(sender, text) {
+        const div = document.createElement("div");
+        div.classList.add("message", sender);
+        div.textContent = text;
+        chatbox.appendChild(div);
+        chatbox.scrollTop = chatbox.scrollHeight;
+    }
+
+    // ==========================================
+    // 1. THE STABILIZED BACKGROUND WORKER
+    // ==========================================
+    const workerCode = `
+        import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.1';
+        
+        // Use the reliable jsdelivr mirror to bypass some cross-origin blocks
+        env.remoteHost = 'https://cdn.jsdelivr.net/npm/@xenova/transformers-models/';
+        env.remotePathTemplate = '{model}/';
+        env.allowLocalModels = false;
+        env.useBrowserCache = true;
+
+        // CRITICAL CRASH FIXES FOR GOOGLE SITES:
+        // 1. Force single thread to bypass SharedArrayBuffer restrictions
+        env.backends.onnx.wasm.numThreads = 1; 
+        // 2. Disable proxying to prevent out-of-bounds RAM duplication
+        env.backends.onnx.wasm.proxy = false; 
+
+        let generator = null;
+
+        self.onmessage = async (event) => {
+            const { action, payload } = event.data;
+
+            if (action === 'init') {
+                try {
+                    generator = await pipeline('text-generation', 'Xenova/TinyLlama-1.1B-Chat-v1.0', {
+                        progress_callback: (p) => self.postMessage({ status: 'progress', data: p })
+                    });
+                    self.postMessage({ status: 'ready' });
+                } catch (err) {
+                    self.postMessage({ status: 'error', data: err.message });
+                }
+            } 
+            
+            else if (action === 'generate') {
+                try {
+                    const prompt = \`<|system|>\\nYou are a smart assistant. Answer briefly.</s>\\n<|user|>\\n\${payload}</s>\\n<|assistant|>\\n\`;
+                    const output = await generator(prompt, {
+                        max_new_tokens: 150,
+                        temperature: 0.6,
+                        repetition_penalty: 1.2,
+                        do_sample: true
+                    });
+                    const rawText = output[0].generated_text;
+                    const reply = rawText.split('<|assistant|>')[1]?.trim() || "I'm lost in thought...";
+                    self.postMessage({ status: 'result', data: reply });
+                } catch (err) {
+                    self.postMessage({ status: 'error', data: 'Neural glitch: ' + err.message });
+                }
+            }
+        };
+    `;
+
+    // ==========================================
+    // 2. CREATE THE INLINE WORKER
+    // ==========================================
+    const blob = new Blob([workerCode], { type: 'application/javascript' });
+    const workerUrl = URL.createObjectURL(blob);
+    const worker = new Worker(workerUrl, { type: 'module' });
+
+    // ==========================================
+    // 3. LISTEN TO THE WORKER
+    // ==========================================
+    worker.onmessage = (event) => {
+        const { status: msgStatus, data } = event.data;
+
+        if (msgStatus === 'progress') {
+            if (data.status === 'progress') {
+                progressBar.style.width = `${data.progress}%`;
+                loadInfo.innerText = `${Math.round(data.loaded / 1024 / 1024)}MB / ${Math.round(data.total / 1024 / 1024)}MB`;
+            } else if (data.status === 'ready') {
+                status.innerText = "Status: Compiling (Single-Threaded Mode)...";
+                progressBar.style.width = "100%";
+            }
+        } 
+        else if (msgStatus === 'ready') {
+            status.innerText = "Status: Online (Stabilized)";
+            input.disabled = false;
+            input.placeholder = "Ask me anything...";
+            addMessage("bot", "🧠 Engine compiled securely. I am ready to chat.");
+        } 
+        else if (msgStatus === 'result') {
+            addMessage("bot", data);
+            input.disabled = false;
+            status.innerText = "Status: Online (Stabilized)";
+            input.focus();
+        } 
+        else if (msgStatus === 'error') {
+            status.innerText = "Status: Error";
+            addMessage("bot", "❌ " + data);
+            input.disabled = false;
+        }
+    };
+
+    // ==========================================
+    // 4. USER INTERACTION
+    // ==========================================
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && input.value.trim() !== "") {
+            const text = input.value.trim();
+            addMessage("user", text);
+            input.value = "";
+            input.disabled = true;
+            status.innerText = "Status: Thinking...";
+            
+            worker.postMessage({ action: 'generate', payload: text });
+        }
+    });
+
+    // Start
+    worker.postMessage({ action: 'init' });
+
+</script>
+</body>
+</html>
